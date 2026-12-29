@@ -1,0 +1,659 @@
+import User from "../models/User.js";
+import Branch from "../models/Branch.js";
+import bcrypt from "bcryptjs";
+
+import {
+    asyncHandler,
+    AppError,
+    sendSuccess
+} from "../utils/controllerUtils.js";
+
+// ==========================================
+// 1. ADMIN DASHBOARD
+// ==========================================
+
+export const getAdminDashboard = asyncHandler(async (req, res) => {
+
+    const [
+        totalStudents,
+        totalLecturers,
+        totalRegisterAdmins,
+        totalBranches,
+        activeStudents,
+        activeLecturers
+    ] = await Promise.all([
+        User.countDocuments({ role: "student" }),
+        User.countDocuments({ role: "lecturer" }),
+        User.countDocuments({ role: "register_admin" }),
+        Branch.countDocuments(),
+        User.countDocuments({ role: "student", status: "active" }),
+        User.countDocuments({ role: "lecturer", status: "active" })
+    ]);
+
+    return sendSuccess(res, "Admin dashboard fetched successfully", {
+        totalStudents,
+        totalLecturers,
+        totalRegisterAdmins,
+        totalBranches,
+        activeStudents,
+        activeLecturers
+    });
+});
+
+
+// ==========================================
+// 2. GET ALL BRANCHES
+// ==========================================
+
+export const getAllBranches = asyncHandler(async (req, res) => {
+
+    const branches = await Branch.find()
+        .sort({ createdAt: -1 });
+
+    return sendSuccess(res, "Branches fetched successfully", {
+        count: branches.length,
+        branches
+    });
+});
+
+
+// ==========================================
+// 3. CREATE BRANCH
+// ==========================================
+
+
+export const createBranch = asyncHandler(async (req, res) => {
+
+    const {
+        branchName,
+        branchCode,
+        address,
+        city,
+        state
+    } = req.body;
+
+    if (!branchName || !branchCode) {
+        throw AppError("Branch name and code are required", 400);
+    }
+
+    const existingBranch = await Branch.findOne({
+        $or: [
+            { branchName: branchName.trim() },
+            { branchCode: branchCode.trim().toUpperCase() }
+        ]
+    });
+
+    if (existingBranch) {
+        throw AppError("Branch name or code already exists", 409);
+    }
+
+    const branch = await Branch.create({
+        branchName: branchName.trim(),
+        branchCode: branchCode.trim().toUpperCase(),
+        address,
+        city,
+        state
+    });
+
+    return sendSuccess(
+        res,
+        "Branch created successfully",
+        { branch },
+        201
+    );
+});
+
+
+
+// ==========================================
+// 4. UPDATE BRANCH
+// ==========================================
+
+export const updateBranch = asyncHandler(async (req, res) => {
+
+    const { branchId } = req.params;
+    const { name, code, address, description, status } = req.body;
+
+    const branch = await Branch.findById(branchId);
+
+    if (!branch) {
+        throw AppError("Branch not found", 404);
+    }
+
+    if (name !== undefined) {
+        branch.name = name.trim();
+    }
+
+    if (code !== undefined) {
+        branch.code = code.trim().toUpperCase();
+    }
+
+    if (address !== undefined) {
+        branch.address = address;
+    }
+
+    if (description !== undefined) {
+        branch.description = description;
+    }
+
+    if (status !== undefined) {
+        branch.status = status;
+    }
+
+    await branch.save();
+
+    return sendSuccess(res, "Branch updated successfully", {
+        branch
+    });
+});
+
+
+// ==========================================
+// 5. DELETE BRANCH
+// ==========================================
+
+export const deleteBranch = asyncHandler(async (req, res) => {
+
+    const { branchId } = req.params;
+
+    const branch = await Branch.findById(branchId);
+
+    if (!branch) {
+        throw AppError("Branch not found", 404);
+    }
+
+    // Check whether users are assigned to this branch
+    const assignedUsers = await User.countDocuments({
+        branchIds: branchId
+    });
+
+    if (assignedUsers > 0) {
+        throw AppError(
+            "Cannot delete branch because users are assigned to it",
+            400
+        );
+    }
+
+    await Branch.findByIdAndDelete(branchId);
+
+    return sendSuccess(res, "Branch deleted successfully");
+});
+
+
+// ==========================================
+// 6. GET ALL LECTURERS
+// ==========================================
+
+export const getAllLecturers = asyncHandler(async (req, res) => {
+
+    const lecturers = await User.find({
+        role: "lecturer"
+    })
+        .select("-passwordHash")
+        .populate("branchIds", "name code")
+        .sort({ createdAt: -1 });
+
+    return sendSuccess(res, "Lecturers fetched successfully", {
+        count: lecturers.length,
+        lecturers
+    });
+});
+
+
+// ==========================================
+// 7. CREATE LECTURER
+// ==========================================
+
+export const createLecturer = asyncHandler(async (req, res) => {
+
+    const {
+        name,
+        email,
+        password,
+        branchIds
+    } = req.body;
+
+    if (!name || !email || !password) {
+        throw AppError(
+            "Name, email and password are required",
+            400
+        );
+    }
+
+    if (password.length < 8) {
+        throw AppError(
+            "Password must contain at least 8 characters",
+            400
+        );
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+
+    const existingUser = await User.findOne({
+        email: normalizedEmail
+    });
+
+    if (existingUser) {
+        throw AppError("Email already registered", 409);
+    }
+
+    // Validate branch IDs
+    if (branchIds?.length) {
+        const validBranches = await Branch.countDocuments({
+            _id: { $in: branchIds }
+        });
+
+        if (validBranches !== new Set(branchIds.map(String)).size) {
+            throw AppError("One or more branches are invalid", 400);
+        }
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const lecturer = await User.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        passwordHash,
+        role: "lecturer",
+        branchIds: branchIds || [],
+        status: "active",
+        mustChangePassword: true
+    });
+
+    return sendSuccess(
+        res,
+        "Lecturer created successfully",
+        {
+            lecturer: {
+                id: lecturer._id,
+                name: lecturer.name,
+                email: lecturer.email,
+                role: lecturer.role,
+                branchIds: lecturer.branchIds,
+                status: lecturer.status
+            }
+        },
+        201
+    );
+});
+
+
+// ==========================================
+// 8. UPDATE LECTURER
+// ==========================================
+
+export const updateLecturer = asyncHandler(async (req, res) => {
+
+    const { lecturerId } = req.params;
+
+    const {
+        name,
+        email,
+        branchIds,
+        status
+    } = req.body;
+
+    const lecturer = await User.findOne({
+        _id: lecturerId,
+        role: "lecturer"
+    });
+
+    if (!lecturer) {
+        throw AppError("Lecturer not found", 404);
+    }
+
+    if (email !== undefined) {
+        const normalizedEmail = email.toLowerCase().trim();
+
+        const existingUser = await User.findOne({
+            email: normalizedEmail,
+            _id: { $ne: lecturerId }
+        });
+
+        if (existingUser) {
+            throw AppError("Email already registered", 409);
+        }
+
+        lecturer.email = normalizedEmail;
+    }
+
+    if (name !== undefined) {
+        lecturer.name = name.trim();
+    }
+
+    if (branchIds !== undefined) {
+        const validBranches = await Branch.countDocuments({
+            _id: { $in: branchIds }
+        });
+
+        if (validBranches !== new Set(branchIds.map(String)).size) {
+            throw AppError("One or more branches are invalid", 400);
+        }
+
+        lecturer.branchIds = branchIds;
+    }
+
+    if (status !== undefined) {
+        lecturer.status = status;
+    }
+
+    await lecturer.save();
+
+    return sendSuccess(res, "Lecturer updated successfully", {
+        lecturer
+    });
+});
+
+
+// ==========================================
+// 9. DELETE LECTURER
+// ==========================================
+
+export const deleteLecturer = asyncHandler(async (req, res) => {
+
+    const { lecturerId } = req.params;
+
+    const lecturer = await User.findOne({
+        _id: lecturerId,
+        role: "lecturer"
+    });
+
+    if (!lecturer) {
+        throw AppError("Lecturer not found", 404);
+    }
+
+    // Deactivate instead of permanently deleting records
+    lecturer.status = "inactive";
+
+    await lecturer.save();
+
+    return sendSuccess(res, "Lecturer deactivated successfully");
+});
+
+
+// ==========================================
+// 10. GET ALL REGISTER ADMINS
+// ==========================================
+
+export const getAllRegisterAdmins = asyncHandler(async (req, res) => {
+
+    const registerAdmins = await User.find({
+        role: "register_admin"
+    })
+        .select("-passwordHash")
+        .populate("branchIds", "name code")
+        .sort({ createdAt: -1 });
+
+    return sendSuccess(
+        res,
+        "Register admins fetched successfully",
+        {
+            count: registerAdmins.length,
+            registerAdmins
+        }
+    );
+});
+
+
+// ==========================================
+// 11. CREATE REGISTER ADMIN
+// ==========================================
+
+export const createRegisterAdmin = asyncHandler(async (req, res) => {
+
+    const {
+        name,
+        email,
+        password,
+        branchIds
+    } = req.body;
+
+    if (!name || !email || !password) {
+        throw AppError(
+            "Name, email and password are required",
+            400
+        );
+    }
+
+    if (password.length < 8) {
+        throw AppError(
+            "Password must contain at least 8 characters",
+            400
+        );
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+
+    const existingUser = await User.findOne({
+        email: normalizedEmail
+    });
+
+    if (existingUser) {
+        throw AppError("Email already registered", 409);
+    }
+
+    if (branchIds?.length) {
+        const validBranches = await Branch.countDocuments({
+            _id: { $in: branchIds }
+        });
+
+        if (validBranches !== new Set(branchIds.map(String)).size) {
+            throw AppError("One or more branches are invalid", 400);
+        }
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const registerAdmin = await User.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        passwordHash,
+        role: "register_admin",
+        branchIds: branchIds || [],
+        status: "active",
+        mustChangePassword: true
+    });
+
+    return sendSuccess(
+        res,
+        "Register admin created successfully",
+        {
+            registerAdmin: {
+                id: registerAdmin._id,
+                name: registerAdmin.name,
+                email: registerAdmin.email,
+                role: registerAdmin.role,
+                branchIds: registerAdmin.branchIds,
+                status: registerAdmin.status
+            }
+        },
+        201
+    );
+});
+
+
+// ==========================================
+// 12. UPDATE REGISTER ADMIN
+// ==========================================
+
+export const updateRegisterAdmin = asyncHandler(async (req, res) => {
+
+    const { adminId } = req.params;
+
+    const {
+        name,
+        email,
+        branchIds,
+        status
+    } = req.body;
+
+    const registerAdmin = await User.findOne({
+        _id: adminId,
+        role: "register_admin"
+    });
+
+    if (!registerAdmin) {
+        throw AppError("Register admin not found", 404);
+    }
+
+    if (email !== undefined) {
+        const normalizedEmail = email.toLowerCase().trim();
+
+        const existingUser = await User.findOne({
+            email: normalizedEmail,
+            _id: { $ne: adminId }
+        });
+
+        if (existingUser) {
+            throw AppError("Email already registered", 409);
+        }
+
+        registerAdmin.email = normalizedEmail;
+    }
+
+    if (name !== undefined) {
+        registerAdmin.name = name.trim();
+    }
+
+    if (branchIds !== undefined) {
+        const validBranches = await Branch.countDocuments({
+            _id: { $in: branchIds }
+        });
+
+        if (validBranches !== new Set(branchIds.map(String)).size) {
+            throw AppError("One or more branches are invalid", 400);
+        }
+
+        registerAdmin.branchIds = branchIds;
+    }
+
+    if (status !== undefined) {
+        registerAdmin.status = status;
+    }
+
+    await registerAdmin.save();
+
+    return sendSuccess(
+        res,
+        "Register admin updated successfully",
+        { registerAdmin }
+    );
+});
+
+
+// ==========================================
+// 13. DELETE REGISTER ADMIN
+// ==========================================
+
+export const deleteRegisterAdmin = asyncHandler(async (req, res) => {
+
+    const { adminId } = req.params;
+
+    const registerAdmin = await User.findOne({
+        _id: adminId,
+        role: "register_admin"
+    });
+
+    if (!registerAdmin) {
+        throw AppError("Register admin not found", 404);
+    }
+
+    // Deactivate instead of permanently deleting
+    registerAdmin.status = "inactive";
+
+    await registerAdmin.save();
+
+    return sendSuccess(
+        res,
+        "Register admin deactivated successfully"
+    );
+});
+
+
+
+// Dashboard
+export const getDashboard = getAdminDashboard;
+
+
+// Assign Lecturer to Batch
+export const assignLecturer = asyncHandler(async (req, res) => {
+    const { lecturerId, batchId } = req.body;
+
+    if (!lecturerId || !batchId) {
+        throw AppError("Lecturer ID and Batch ID are required", 400);
+    }
+
+    const lecturer = await User.findOne({
+        _id: lecturerId,
+        role: "lecturer",
+        status: "active"
+    });
+
+    if (!lecturer) {
+        throw AppError("Active lecturer not found", 404);
+    }
+
+    const batch = await Batch.findById(batchId);
+
+    if (!batch) {
+        throw AppError("Batch not found", 404);
+    }
+
+    await Batch.updateOne(
+        { _id: batchId },
+        { $addToSet: { lecturers: lecturerId } }
+    );
+
+    const updatedBatch = await Batch.findById(batchId)
+        .populate("lecturers", "name email");
+
+    return sendSuccess(
+        res,
+        "Lecturer assigned successfully",
+        { batch: updatedBatch }
+    );
+});
+
+
+// Assign Register Admin to Branch
+export const assignRegisterAdmin = asyncHandler(async (req, res) => {
+    const { registerAdminId, branchId } = req.body;
+
+    if (!registerAdminId || !branchId) {
+        throw AppError(
+            "Register Admin ID and Branch ID are required",
+            400
+        );
+    }
+
+    const registerAdmin = await User.findOne({
+        _id: registerAdminId,
+        role: "register_admin",
+        status: "active"
+    });
+
+    if (!registerAdmin) {
+        throw AppError("Register Admin not found", 404);
+    }
+
+    const branch = await Branch.findById(branchId);
+
+    if (!branch) {
+        throw AppError("Branch not found", 404);
+    }
+
+    await User.updateOne(
+        { _id: registerAdminId },
+        { $addToSet: { branchIds: branchId } }
+    );
+
+    const updatedAdmin = await User.findById(registerAdminId)
+        .select("-passwordHash")
+        .populate("branchIds");
+
+    return sendSuccess(
+        res,
+        "Register Admin assigned successfully",
+        { registerAdmin: updatedAdmin }
+    );
+});
