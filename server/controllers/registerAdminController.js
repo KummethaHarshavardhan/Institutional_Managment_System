@@ -1,12 +1,15 @@
 
 import User from "../models/User.js";
+import Branch from "../models/Branch.js";
 import KYC from "../models/KycDocument.js";
 import bcrypt from "bcryptjs";
 
 import {
     asyncHandler,
     AppError,
-    sendSuccess
+    sendSuccess,
+    validateId,
+    canManageBranch
 } from "../utils/controllerUtils.js";
 
 // 1. Add Student
@@ -21,6 +24,32 @@ export const addStudent = asyncHandler(async (req, res) => {
 
     if (!name || !email || !password) {
         throw AppError("Name, email and password are required", 400);
+    }
+
+    // Branch is mandatory: each student must have exactly one branch
+    const branchId = Array.isArray(branchIds) ? branchIds[0] : branchIds;
+
+    if (!branchId) {
+        throw AppError("A branch is required", 400);
+    }
+
+    if (Array.isArray(branchIds) && branchIds.length > 1) {
+        throw AppError("A student can only be assigned one branch", 400);
+    }
+
+    if (!validateId(String(branchId))) {
+        throw AppError("Branch ID is invalid", 400);
+    }
+
+    const branchExists = await Branch.exists({ _id: branchId });
+
+    if (!branchExists) {
+        throw AppError("Branch does not exist", 400);
+    }
+
+    // Register admin can only assign a branch they manage
+    if (!canManageBranch(req, branchId)) {
+        throw AppError("You can only assign students to your own branch", 403);
     }
 
     const existingUser = await User.findOne({
@@ -38,7 +67,7 @@ export const addStudent = asyncHandler(async (req, res) => {
         email: email.toLowerCase(),
         passwordHash,
         phone,
-        branchIds: branchIds || [],
+        branchIds: [branchId],
         role: "student",
         status: "active",
         mustChangePassword: true
