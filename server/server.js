@@ -1,6 +1,6 @@
+
 import "dotenv/config";
 import express from "express";
-import dotenv from "dotenv";
 import cors from "cors";
 import helmet from "helmet";
 
@@ -28,14 +28,15 @@ import mockInterviewRoutes from "./routes/mockInterviewRoutes.js";
 import feedbackRoutes from "./routes/feedbackRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import taskRoutes from "./routes/taskRoutes.js";
+import courseRoutes from "./routes/courseRoutes.js";
+import batchRoutes from "./routes/batchRoutes.js";
 
-// Environment variables
-dotenv.config();
 
+// Environment
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Security
+// SECURITY
 app.use(helmet());
 
 // CORS
@@ -46,14 +47,14 @@ app.use(
     })
 );
 
-// Body parser
+// BODY PARSER
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 
-// Rate limiter
+// RATE LIMITER
 app.use("/api", apiLimiter);
 
-// Health check
+// HEALTH CHECK
 app.get("/", (req, res) => {
     res.status(200).json({
         success: true,
@@ -61,7 +62,7 @@ app.get("/", (req, res) => {
     });
 });
 
-// API Routes
+// API ROUTES
 app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/register-admin", registerAdminRoutes);
@@ -74,26 +75,25 @@ app.use("/api/mock-interviews", mockInterviewRoutes);
 app.use("/api/feedback", feedbackRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/tasks", taskRoutes);
+app.use("/api/courses", courseRoutes);
+app.use("/api/batches", batchRoutes);
 
-// Static uploads
+// STATIC UPLOADS
 app.use("/uploads", express.static("uploads"));
 
-// 404 handler
+// 404 HANDLER
 app.use(notFoundMiddleware);
 
-// Global error handler
+// GLOBAL ERROR HANDLER
 app.use(errorMiddleware);
 
-// Start server
+// START SERVER
 const startServer = async () => {
     try {
-        // Connect MongoDB
         await connectDb();
 
-        // Create initial Admin if not exists
         await seedAdmin();
 
-        // Start Express server
         app.listen(PORT, () => {
             console.log(`Server running on port ${PORT}`);
             console.log(`API URL: http://localhost:${PORT}/api`);

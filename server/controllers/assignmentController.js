@@ -1,3 +1,4 @@
+
 import Assignment from "../models/Assignment.js";
 import Submission from "../models/Submission.js";
 import Batch from "../models/Batch.js";
@@ -16,7 +17,6 @@ import {
 
 // SAVE UPLOADED FILES LOCALLY
 const saveUploadedFiles = async (files, folder) => {
-
     if (!files || files.length === 0) {
         return [];
     }
@@ -32,7 +32,6 @@ const saveUploadedFiles = async (files, folder) => {
     const savedFiles = [];
 
     for (const file of files) {
-
         const extension = path.extname(file.originalname);
         const fileName = `${randomUUID()}${extension}`;
 
@@ -52,7 +51,6 @@ const saveUploadedFiles = async (files, folder) => {
 
 // CREATE ASSIGNMENT
 export const createAssignment = asyncHandler(async (req, res) => {
-
     requireRoles(req, ["lecturer"]);
 
     const {
@@ -70,6 +68,15 @@ export const createAssignment = asyncHandler(async (req, res) => {
         throw AppError("Required assignment details are missing");
     }
 
+    const parsedDueDate = new Date(dueDate);
+
+    if (
+        Number.isNaN(parsedDueDate.getTime()) ||
+        parsedDueDate <= new Date()
+    ) {
+        throw AppError("Due date must be a valid future date");
+    }
+
     const batchData = await Batch.findOne({
         _id: batch,
         course,
@@ -78,10 +85,6 @@ export const createAssignment = asyncHandler(async (req, res) => {
 
     if (!batchData) {
         throw AppError("You are not assigned to this batch", 403);
-    }
-
-    if (new Date(dueDate) <= new Date()) {
-        throw AppError("Due date must be in the future");
     }
 
     const attachments = await saveUploadedFiles(
@@ -99,7 +102,7 @@ export const createAssignment = asyncHandler(async (req, res) => {
         questions,
         attachments,
         totalMarks,
-        dueDate,
+        dueDate: parsedDueDate,
         isPublished: false
     });
 
@@ -114,7 +117,6 @@ export const createAssignment = asyncHandler(async (req, res) => {
 
 // PUBLISH ASSIGNMENT
 export const publishAssignment = asyncHandler(async (req, res) => {
-
     requireRoles(req, ["lecturer", "admin"]);
 
     const assignment = await Assignment.findById(req.params.id);
@@ -131,6 +133,7 @@ export const publishAssignment = asyncHandler(async (req, res) => {
     }
 
     assignment.isPublished = true;
+
     await assignment.save();
 
     return sendSuccess(res, "Assignment published", {
@@ -141,35 +144,91 @@ export const publishAssignment = asyncHandler(async (req, res) => {
 
 // GET ALL ASSIGNMENTS
 export const getAssignments = asyncHandler(async (req, res) => {
-
     const filter = {};
 
+    // STUDENT: Only assignments from enrolled batches
     if (req.user.role === "student") {
-
         const enrollments = await Enrollment.find({
             student: req.user.id,
             status: "active"
         }).select("batch");
 
-        filter.batch = {
-            $in: enrollments.map(e => e.batch)
-        };
+        const batchIds = enrollments.map(
+            enrollment => String(enrollment.batch)
+        );
+
+        if (req.query.batch) {
+            if (!batchIds.includes(String(req.query.batch))) {
+                throw AppError(
+                    "You are not enrolled in this batch",
+                    403
+                );
+            }
+
+            filter.batch = req.query.batch;
+        } else {
+            filter.batch = { $in: batchIds };
+        }
 
         filter.isPublished = true;
     }
 
+    // LECTURER: Only assignments from assigned batches
     if (req.user.role === "lecturer") {
         filter.lecturer = req.user.id;
+
+        const batches = await Batch.find({
+            lecturers: req.user.id
+        }).select("_id");
+
+        const batchIds = batches.map(
+            batch => String(batch._id)
+        );
+
+        if (req.query.batch) {
+            if (!batchIds.includes(String(req.query.batch))) {
+                throw AppError(
+                    "You are not assigned to this batch",
+                    403
+                );
+            }
+
+            filter.batch = req.query.batch;
+        } else {
+            filter.batch = { $in: batchIds };
+        }
     }
 
-    if (req.query.batch) {
-        filter.batch = req.query.batch;
+    // REGISTER ADMIN: Only assignments from their branches
+    if (req.user.role === "register_admin") {
+        const batches = await Batch.find({
+            branch: { $in: req.user.branchIds }
+        }).select("_id");
+
+        const batchIds = batches.map(
+            batch => String(batch._id)
+        );
+
+        if (req.query.batch) {
+            if (!batchIds.includes(String(req.query.batch))) {
+                throw AppError(
+                    "Access denied for this batch",
+                    403
+                );
+            }
+
+            filter.batch = req.query.batch;
+        } else {
+            filter.batch = { $in: batchIds };
+        }
     }
 
+    // ADMIN: Can view all assignments
     const assignments = await Assignment.find(filter)
         .populate("course", "courseName")
         .populate("batch", "batchName")
-        .populate("lecturer", "name");
+        .populate("lecturer", "name")
+        .sort({ createdAt: -1 });
 
     return sendSuccess(res, "Assignments fetched", {
         assignments
@@ -179,7 +238,6 @@ export const getAssignments = asyncHandler(async (req, res) => {
 
 // GET ASSIGNMENT BY ID
 export const getAssignmentById = asyncHandler(async (req, res) => {
-
     const assignment = await Assignment.findById(req.params.id)
         .populate("course", "courseName")
         .populate("batch", "batchName")
@@ -189,8 +247,20 @@ export const getAssignmentById = asyncHandler(async (req, res) => {
         throw AppError("Assignment not found", 404);
     }
 
-    if (req.user.role === "student") {
+    // REGISTER ADMIN: Check branch access
+    if (req.user.role === "register_admin") {
+        const batch = await Batch.findOne({
+            _id: assignment.batch._id,
+            branch: { $in: req.user.branchIds }
+        });
 
+        if (!batch) {
+            throw AppError("Access denied for this branch", 403);
+        }
+    }
+
+    // STUDENT: Check publication and enrollment
+    if (req.user.role === "student") {
         if (!assignment.isPublished) {
             throw AppError("Assignment is not published", 403);
         }
@@ -206,6 +276,7 @@ export const getAssignmentById = asyncHandler(async (req, res) => {
         }
     }
 
+    // LECTURER: Only their own assignments
     if (
         req.user.role === "lecturer" &&
         String(assignment.lecturer._id) !== String(req.user.id)
@@ -221,8 +292,7 @@ export const getAssignmentById = asyncHandler(async (req, res) => {
 
 // UPDATE ASSIGNMENT
 export const updateAssignment = asyncHandler(async (req, res) => {
-
-    requireRoles(req, ["lecturer", "admin"]);
+    requireRoles(req, ["lecturer"]);
 
     const assignment = await Assignment.findById(req.params.id);
 
@@ -230,11 +300,22 @@ export const updateAssignment = asyncHandler(async (req, res) => {
         throw AppError("Assignment not found", 404);
     }
 
-    if (
-        req.user.role === "lecturer" &&
-        String(assignment.lecturer) !== String(req.user.id)
-    ) {
+    if (String(assignment.lecturer) !== String(req.user.id)) {
         throw AppError("Access denied", 403);
+    }
+
+    // Validate updated due date
+    if (req.body.dueDate !== undefined) {
+        const parsedDueDate = new Date(req.body.dueDate);
+
+        if (
+            Number.isNaN(parsedDueDate.getTime()) ||
+            parsedDueDate <= new Date()
+        ) {
+            throw AppError("Due date must be a valid future date");
+        }
+
+        assignment.dueDate = parsedDueDate;
     }
 
     const fields = [
@@ -242,8 +323,7 @@ export const updateAssignment = asyncHandler(async (req, res) => {
         "description",
         "weekNumber",
         "questions",
-        "totalMarks",
-        "dueDate"
+        "totalMarks"
     ];
 
     fields.forEach(field => {
@@ -262,8 +342,7 @@ export const updateAssignment = asyncHandler(async (req, res) => {
 
 // DELETE ASSIGNMENT
 export const deleteAssignment = asyncHandler(async (req, res) => {
-
-    requireRoles(req, ["lecturer", "admin"]);
+    requireRoles(req, ["lecturer"]);
 
     const assignment = await Assignment.findById(req.params.id);
 
@@ -271,10 +350,7 @@ export const deleteAssignment = asyncHandler(async (req, res) => {
         throw AppError("Assignment not found", 404);
     }
 
-    if (
-        req.user.role === "lecturer" &&
-        String(assignment.lecturer) !== String(req.user.id)
-    ) {
+    if (String(assignment.lecturer) !== String(req.user.id)) {
         throw AppError("Access denied", 403);
     }
 
@@ -286,7 +362,6 @@ export const deleteAssignment = asyncHandler(async (req, res) => {
 
 // SUBMIT ASSIGNMENT
 export const submitAssignment = asyncHandler(async (req, res) => {
-
     requireRoles(req, ["student"]);
 
     const assignment = await Assignment.findById(req.params.id);
@@ -343,16 +418,13 @@ export const submitAssignment = asyncHandler(async (req, res) => {
     let submission;
 
     if (existingSubmission) {
-
         existingSubmission.answerText = req.body.answerText || "";
         existingSubmission.files = files;
         existingSubmission.submittedAt = submittedAt;
         existingSubmission.status = status;
 
         submission = await existingSubmission.save();
-
     } else {
-
         submission = await Submission.create({
             assignment: assignment._id,
             student: req.user.id,
@@ -374,7 +446,6 @@ export const submitAssignment = asyncHandler(async (req, res) => {
 
 // EVALUATE SUBMISSION
 export const evaluateSubmission = asyncHandler(async (req, res) => {
-
     requireRoles(req, ["lecturer"]);
 
     const { marks, feedback } = req.body;
@@ -389,6 +460,10 @@ export const evaluateSubmission = asyncHandler(async (req, res) => {
 
     if (!submission) {
         throw AppError("Submission not found", 404);
+    }
+
+    if (!submission.assignment) {
+        throw AppError("Related assignment not found", 404);
     }
 
     if (
@@ -424,7 +499,6 @@ export const evaluateSubmission = asyncHandler(async (req, res) => {
 
 // GET SUBMISSIONS FOR AN ASSIGNMENT
 export const getSubmissions = asyncHandler(async (req, res) => {
-
     requireRoles(req, ["lecturer"]);
 
     const assignment = await Assignment.findById(req.params.id);

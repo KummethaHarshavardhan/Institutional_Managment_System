@@ -155,18 +155,21 @@ export const scanStudentQR = asyncHandler(async (req, res) => {
 });
 
 // GET ATTENDANCE RECORDS
+
 export const getAttendance = asyncHandler(async (req, res) => {
 
     requireRoles(req, ["admin", "register_admin", "lecturer"]);
 
     const filter = {};
 
+    // Register Admin: only assigned branches
     if (req.user.role === "register_admin") {
         filter.branch = {
             $in: req.user.branchIds || []
         };
     }
 
+    // Lecturer: only assigned batches
     if (req.user.role === "lecturer") {
         const batches = await Batch.find({
             lecturers: req.user.id
@@ -177,25 +180,64 @@ export const getAttendance = asyncHandler(async (req, res) => {
         };
     }
 
+    // Filter by student ID
     if (req.query.student) {
         filter.student = req.query.student;
     }
 
+    // Filter by batch ID
     if (req.query.batch) {
         filter.batch = req.query.batch;
     }
 
+    // Filter by exact date
     if (req.query.date) {
         filter.attendanceDate = req.query.date;
     }
 
-    const attendance = await Attendance.find(filter)
+    // Filter by date range
+    if (req.query.fromDate || req.query.toDate) {
+        filter.attendanceDate = {};
+
+        if (req.query.fromDate) {
+            filter.attendanceDate.$gte = req.query.fromDate;
+        }
+
+        if (req.query.toDate) {
+            filter.attendanceDate.$lte = req.query.toDate;
+        }
+    }
+
+    let attendance = await Attendance.find(filter)
         .populate("student", "name email")
         .populate("scannedBy", "name")
         .populate("batch", "batchName")
         .sort({ scannedAt: -1 });
 
-    return sendSuccess(res, "Attendance fetched", {
+    // Search by student name, email or batch name
+    if (req.query.search) {
+        const search = req.query.search.trim().toLowerCase();
+
+        attendance = attendance.filter(item => {
+            const studentName =
+                item.student?.name?.toLowerCase() || "";
+
+            const studentEmail =
+                item.student?.email?.toLowerCase() || "";
+
+            const batchName =
+                item.batch?.batchName?.toLowerCase() || "";
+
+            return (
+                studentName.includes(search) ||
+                studentEmail.includes(search) ||
+                batchName.includes(search)
+            );
+        });
+    }
+
+    return sendSuccess(res, "Attendance fetched successfully", {
+        count: attendance.length,
         attendance
     });
 });
