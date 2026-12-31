@@ -24,10 +24,6 @@ const batchSchema = new mongoose.Schema(
       required: true
     },
 
-    lecturers: [{
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User"
-    }],
 
     startDate: Date,
 

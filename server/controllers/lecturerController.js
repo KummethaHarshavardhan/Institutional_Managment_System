@@ -12,27 +12,39 @@ import {
 } from "../utils/controllerUtils.js";
 
 
+// Helper: Get lecturer's assigned batches
+const getLecturerBatches = async (req) => {
+    const { branchIds = [], courseIds = [] } = req.user;
+
+    if (!branchIds.length || !courseIds.length) {
+        return [];
+    }
+
+    return Batch.find({
+        branch: { $in: branchIds },
+        course: { $in: courseIds },
+        isActive: true
+    });
+};
+
+
 // 1. Lecturer Dashboard
 export const getLecturerDashboard = asyncHandler(async (req, res) => {
 
-    const lecturerId = req.user.id;
-
-    const assignedBatches = await Batch.find({
-        lecturers: lecturerId,
-        isActive: true
-    });
+    const assignedBatches = await getLecturerBatches(req);
 
     const batchIds = assignedBatches.map(batch => batch._id);
 
     const courseIds = [
         ...new Set(
-            assignedBatches
-                .map(batch => String(batch.course))
+            assignedBatches.map(batch => String(batch.course))
         )
     ];
 
     const studentIds = await Enrollment.distinct("student", {
         batch: { $in: batchIds },
+        branch: { $in: req.user.branchIds },
+        course: { $in: req.user.courseIds },
         status: "active"
     });
 
@@ -53,11 +65,12 @@ export const getLecturerDashboard = asyncHandler(async (req, res) => {
 // 2. Get Assigned Courses
 export const getAssignedCourses = asyncHandler(async (req, res) => {
 
-    const lecturerId = req.user.id;
+    const batches = await getLecturerBatches(req);
 
-    const batches = await Batch.find({
-        lecturers: lecturerId,
-        isActive: true
+    const batchIds = batches.map(batch => batch._id);
+
+    const assignedBatches = await Batch.find({
+        _id: { $in: batchIds }
     })
         .populate("course")
         .populate("branch")
@@ -66,7 +79,7 @@ export const getAssignedCourses = asyncHandler(async (req, res) => {
     return sendSuccess(
         res,
         "Assigned courses fetched successfully",
-        { batches }
+        { batches: assignedBatches }
     );
 });
 
@@ -74,17 +87,14 @@ export const getAssignedCourses = asyncHandler(async (req, res) => {
 // 3. Get Assigned Students
 export const getAssignedStudents = asyncHandler(async (req, res) => {
 
-    const lecturerId = req.user.id;
+    const assignedBatches = await getLecturerBatches(req);
 
-    const batches = await Batch.find({
-        lecturers: lecturerId,
-        isActive: true
-    }).select("_id");
-
-    const batchIds = batches.map(batch => batch._id);
+    const batchIds = assignedBatches.map(batch => batch._id);
 
     const enrollments = await Enrollment.find({
         batch: { $in: batchIds },
+        branch: { $in: req.user.branchIds },
+        course: { $in: req.user.courseIds },
         status: "active"
     })
         .populate("student", "-passwordHash")
@@ -93,7 +103,7 @@ export const getAssignedStudents = asyncHandler(async (req, res) => {
         .populate("batch")
         .sort({ createdAt: -1 });
 
-    // Remove duplicate students if enrolled in multiple assigned batches
+    // Group enrollments by student
     const studentMap = new Map();
 
     enrollments.forEach(enrollment => {
@@ -133,14 +143,9 @@ export const getStudentDetails = asyncHandler(async (req, res) => {
         throw AppError("Invalid student ID", 400);
     }
 
-    const lecturerId = req.user.id;
+    const assignedBatches = await getLecturerBatches(req);
 
-    const batches = await Batch.find({
-        lecturers: lecturerId,
-        isActive: true
-    }).select("_id");
-
-    const batchIds = batches.map(batch => batch._id);
+    const batchIds = assignedBatches.map(batch => batch._id);
 
     const student = await User.findOne({
         _id: id,
@@ -154,6 +159,8 @@ export const getStudentDetails = asyncHandler(async (req, res) => {
     const enrollments = await Enrollment.find({
         student: id,
         batch: { $in: batchIds },
+        branch: { $in: req.user.branchIds },
+        course: { $in: req.user.courseIds },
         status: "active"
     })
         .populate("branch")

@@ -1,6 +1,6 @@
 import User from "../models/User.js";
 import Branch from "../models/Branch.js";
-import Batch from "../models/Batch.js"; // Required for assignLecturer
+import Course from "../models/Course.js";
 import Assignment from "../models/Assignment.js";
 import Recording from "../models/Recording.js";
 import MockInterview from "../models/MockInterview.js";
@@ -11,7 +11,8 @@ import bcrypt from "bcryptjs";
 import {
     asyncHandler,
     AppError,
-    sendSuccess
+    sendSuccess,
+    validateId
 } from "../utils/controllerUtils.js";
 
 // ==========================================
@@ -230,6 +231,7 @@ export const getAllLecturers = asyncHandler(async (req, res) => {
     })
         .select("-passwordHash")
         .populate("branchIds", "branchName branchCode")
+        .populate("courseIds", "courseName courseCode")
         .sort({ createdAt: -1 });
 
     return sendSuccess(res, "Lecturers fetched successfully", {
@@ -237,7 +239,6 @@ export const getAllLecturers = asyncHandler(async (req, res) => {
         lecturers
     });
 });
-
 // ==========================================
 // 7. CREATE LECTURER
 // ==========================================
@@ -246,22 +247,15 @@ export const createLecturer = asyncHandler(async (req, res) => {
     const {
         name,
         email,
-        password,
-        branchIds
+        password
     } = req.body;
 
     if (!name || !email || !password) {
-        throw AppError(
-            "Name, email and password are required",
-            400
-        );
+        throw AppError("Name, email and password are required", 400);
     }
 
     if (password.length < 8) {
-        throw AppError(
-            "Password must contain at least 8 characters",
-            400
-        );
+        throw AppError("Password must contain at least 8 characters", 400);
     }
 
     const normalizedEmail = email.toLowerCase().trim();
@@ -274,19 +268,6 @@ export const createLecturer = asyncHandler(async (req, res) => {
         throw AppError("Email already registered", 409);
     }
 
-    if (branchIds?.length) {
-        const validBranches = await Branch.countDocuments({
-            _id: { $in: branchIds }
-        });
-
-        if (
-            validBranches !==
-            new Set(branchIds.map(String)).size
-        ) {
-            throw AppError("One or more branches are invalid", 400);
-        }
-    }
-
     const passwordHash = await bcrypt.hash(password, 12);
 
     const lecturer = await User.create({
@@ -294,7 +275,8 @@ export const createLecturer = asyncHandler(async (req, res) => {
         email: normalizedEmail,
         passwordHash,
         role: "lecturer",
-        branchIds: branchIds || [],
+        branchIds: [],
+        courseIds: [],
         status: "active",
         mustChangePassword: true
     });
@@ -309,6 +291,7 @@ export const createLecturer = asyncHandler(async (req, res) => {
                 email: lecturer.email,
                 role: lecturer.role,
                 branchIds: lecturer.branchIds,
+                courseIds: lecturer.courseIds,
                 status: lecturer.status
             }
         },
@@ -327,6 +310,7 @@ export const updateLecturer = asyncHandler(async (req, res) => {
         name,
         email,
         branchIds,
+        courseIds,
         status
     } = req.body;
 
@@ -359,18 +343,35 @@ export const updateLecturer = asyncHandler(async (req, res) => {
     }
 
     if (branchIds !== undefined) {
+        if (!Array.isArray(branchIds)) {
+            throw AppError("branchIds must be an array", 400);
+        }
+
         const validBranches = await Branch.countDocuments({
             _id: { $in: branchIds }
         });
 
-        if (
-            validBranches !==
-            new Set(branchIds.map(String)).size
-        ) {
+        if (validBranches !== new Set(branchIds.map(String)).size) {
             throw AppError("One or more branches are invalid", 400);
         }
 
         lecturer.branchIds = branchIds;
+    }
+
+    if (courseIds !== undefined) {
+        if (!Array.isArray(courseIds)) {
+            throw AppError("courseIds must be an array", 400);
+        }
+
+        const validCourses = await Course.countDocuments({
+            _id: { $in: courseIds }
+        });
+
+        if (validCourses !== new Set(courseIds.map(String)).size) {
+            throw AppError("One or more courses are invalid", 400);
+        }
+
+        lecturer.courseIds = courseIds;
     }
 
     if (status !== undefined) {
@@ -379,11 +380,15 @@ export const updateLecturer = asyncHandler(async (req, res) => {
 
     await lecturer.save();
 
+    const updatedLecturer = await User.findById(lecturerId)
+        .select("-passwordHash")
+        .populate("branchIds", "branchName branchCode")
+        .populate("courseIds", "courseName courseCode");
+
     return sendSuccess(res, "Lecturer updated successfully", {
-        lecturer
+        lecturer: updatedLecturer
     });
 });
-
 // ==========================================
 // 9. DELETE LECTURER
 // ==========================================
@@ -618,16 +623,32 @@ export const getDashboard = getAdminDashboard;
 // 15. ASSIGN LECTURER TO BATCH
 // ==========================================
 
-export const assignLecturer = asyncHandler(async (req, res) => {
-    const { lecturerId, batchId } = req.body;
 
-    if (!lecturerId || !batchId) {
+
+export const assignLecturer = asyncHandler(async (req, res) => {
+    const {
+        lecturerId,
+        branchId,
+        courseId
+    } = req.body;
+
+    if (!lecturerId || !branchId || !courseId) {
         throw AppError(
-            "Lecturer ID and Batch ID are required",
+            "Lecturer ID, Branch ID and Course ID are required",
             400
         );
     }
 
+    // Validate ObjectIds
+    if (
+        !validateId(String(lecturerId)) ||
+        !validateId(String(branchId)) ||
+        !validateId(String(courseId))
+    ) {
+        throw AppError("Invalid Lecturer, Branch or Course ID", 400);
+    }
+
+    // Check active lecturer
     const lecturer = await User.findOne({
         _id: lecturerId,
         role: "lecturer",
@@ -638,26 +659,56 @@ export const assignLecturer = asyncHandler(async (req, res) => {
         throw AppError("Active lecturer not found", 404);
     }
 
-    const batch = await Batch.findById(batchId);
+    // Check active branch
+    const branch = await Branch.findOne({
+        _id: branchId,
+        isActive: true
+    });
 
-    if (!batch) {
-        throw AppError("Batch not found", 404);
+    if (!branch) {
+        throw AppError("Active branch not found", 404);
     }
 
-    await Batch.updateOne(
-        { _id: batchId },
-        { $addToSet: { lecturers: lecturerId } }
+    // Check active course belongs to selected branch
+    const course = await Course.findOne({
+        _id: courseId,
+        branch: branchId,
+        isActive: true
+    });
+
+    if (!course) {
+        throw AppError(
+            "Active course not found in the selected branch",
+            404
+        );
+    }
+
+    // Assign branch and course
+    await User.updateOne(
+        { _id: lecturerId },
+        {
+            $addToSet: {
+                branchIds: branchId,
+                courseIds: courseId
+            }
+        }
     );
 
-    const updatedBatch = await Batch.findById(batchId)
-        .populate("lecturers", "name email");
+    const updatedLecturer = await User.findById(lecturerId)
+        .select("-passwordHash")
+        .populate("branchIds", "branchName branchCode")
+        .populate("courseIds", "courseName courseCode");
 
     return sendSuccess(
         res,
-        "Lecturer assigned successfully",
-        { batch: updatedBatch }
+        "Branch and course assigned to lecturer successfully",
+        {
+            lecturer: updatedLecturer
+        }
     );
 });
+
+
 
 // ==========================================
 // 16. ASSIGN REGISTER ADMIN TO BRANCH

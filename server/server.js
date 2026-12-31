@@ -75,8 +75,8 @@ app.use("/api/mock-interviews", mockInterviewRoutes);
 app.use("/api/feedback", feedbackRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/tasks", taskRoutes);
-app.use("/api/courses", courseRoutes);
-app.use("/api/batches", batchRoutes);
+app.use("/api/admin/courses", courseRoutes);
+app.use("/api/admin/batches", batchRoutes);
 
 // STATIC UPLOADS
 app.use("/uploads", express.static("uploads"));

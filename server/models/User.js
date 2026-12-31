@@ -45,6 +45,10 @@ const userSchema = new mongoose.Schema(
             type: mongoose.Schema.Types.ObjectId,
             ref: "Branch"
         }],
+        courseIds: [{
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Course"
+        }],
 
         status: {
             type: String,

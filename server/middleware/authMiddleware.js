@@ -42,7 +42,8 @@ const authMiddleware = async (req, res, next) => {
             role: user.role,
             name: user.name,
             email: user.email,
-            branchIds: user.branchIds || []
+            branchIds: user.branchIds || [],
+            courseIds: user.courseIds || []
         };
 
         next();
