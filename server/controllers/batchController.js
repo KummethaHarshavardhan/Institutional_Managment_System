@@ -1,7 +1,6 @@
 
 import Batch from "../models/Batch.js";
 import Course from "../models/Course.js";
-import User from "../models/User.js";
 
 import {
     asyncHandler,
@@ -21,7 +20,6 @@ export const createBatch = asyncHandler(async (req, res) => {
         batchCode,
         branch,
         course,
-        lecturers,
         startDate,
         endDate
     } = req.body;
@@ -40,28 +38,11 @@ export const createBatch = asyncHandler(async (req, res) => {
         throw AppError("Course does not belong to this branch");
     }
 
-    if (lecturers?.length) {
-
-        const uniqueLecturers = [...new Set(lecturers.map(String))];
-
-        const validLecturers = await User.countDocuments({
-            _id: { $in: uniqueLecturers },
-            role: "lecturer",
-            status: "active",
-            branchIds: branch
-        });
-
-        if (validLecturers !== uniqueLecturers.length) {
-            throw AppError("One or more lecturers are invalid");
-        }
-    }
-
     const batch = await Batch.create({
         batchName,
         batchCode,
         branch,
         course,
-        lecturers: lecturers || [],
         startDate,
         endDate
     });
@@ -82,18 +63,38 @@ export const getBatches = asyncHandler(async (req, res) => {
         if (req.query.branch) {
             filter.branch = req.query.branch;
         }
-
     }
 
     // LECTURER
     else if (req.user.role === "lecturer") {
 
-        filter.lecturers = req.user.id;
+        const { branchIds = [], courseIds = [] } = req.user;
 
-        if (req.query.branch) {
-            filter.branch = req.query.branch;
+        if (!branchIds.length || !courseIds.length) {
+            return sendSuccess(res, "Batches fetched", {
+                count: 0,
+                batches: []
+            });
         }
 
+        filter.branch = { $in: branchIds };
+        filter.course = { $in: courseIds };
+
+        if (req.query.branch) {
+            filter.branch = {
+                $in: branchIds.filter(
+                    id => String(id) === String(req.query.branch)
+                )
+            };
+        }
+
+        if (req.query.course) {
+            filter.course = {
+                $in: courseIds.filter(
+                    id => String(id) === String(req.query.course)
+                )
+            };
+        }
     }
 
     // REGISTER ADMIN AND STUDENT
@@ -117,11 +118,10 @@ export const getBatches = asyncHandler(async (req, res) => {
 
             filter.branch = { $in: branchIds };
         }
-    }
 
-    // FILTER BY COURSE
-    if (req.query.course) {
-        filter.course = req.query.course;
+        if (req.query.course) {
+            filter.course = req.query.course;
+        }
     }
 
     // FILTER BY ACTIVE STATUS
@@ -143,7 +143,6 @@ export const getBatches = asyncHandler(async (req, res) => {
     const batches = await Batch.find(filter)
         .populate("branch", "branchName branchCode")
         .populate("course", "courseName courseCode")
-        .populate("lecturers", "name email")
         .sort({ createdAt: -1 });
 
     return sendSuccess(res, "Batches fetched", {
@@ -159,26 +158,32 @@ export const getBatchById = asyncHandler(async (req, res) => {
 
     const batch = await Batch.findById(req.params.id)
         .populate("branch", "branchName branchCode")
-        .populate("course", "courseName courseCode")
-        .populate("lecturers", "name email");
+        .populate("course", "courseName courseCode");
 
     if (!batch) {
         throw AppError("Batch not found", 404);
     }
 
+    // LECTURER ACCESS: BRANCH + COURSE
     if (req.user.role === "lecturer") {
 
-        const assigned = batch.lecturers.some(
-            lecturer => String(lecturer._id) === String(req.user.id)
+        const assignedBranch = req.user.branchIds.some(
+            id => String(id) === String(batch.branch._id)
         );
 
-        if (!assigned) {
+        const assignedCourse = req.user.courseIds.some(
+            id => String(id) === String(batch.course._id)
+        );
+
+        if (!assignedBranch || !assignedCourse) {
             throw AppError("Access denied", 403);
         }
 
-    } else if (!canManageBranch(req, batch.branch._id)) {
+    } else if (req.user.role !== "admin") {
 
-        throw AppError("Access denied", 403);
+        if (!canManageBranch(req, batch.branch._id)) {
+            throw AppError("Access denied", 403);
+        }
     }
 
     return sendSuccess(res, "Batch fetched", { batch });
@@ -204,30 +209,11 @@ export const updateBatch = asyncHandler(async (req, res) => {
         throw AppError("Course and branch do not match");
     }
 
-    const newLecturers = req.body.lecturers ?? batch.lecturers;
-
-    if (newLecturers.length) {
-
-        const uniqueLecturers = [...new Set(newLecturers.map(String))];
-
-        const validLecturers = await User.countDocuments({
-            _id: { $in: uniqueLecturers },
-            role: "lecturer",
-            status: "active",
-            branchIds: newBranchId
-        });
-
-        if (validLecturers !== uniqueLecturers.length) {
-            throw AppError("One or more lecturers are invalid");
-        }
-    }
-
     Object.assign(batch, {
         batchName: req.body.batchName ?? batch.batchName,
         batchCode: req.body.batchCode ?? batch.batchCode,
         branch: newBranchId,
         course: newCourseId,
-        lecturers: newLecturers,
         startDate: req.body.startDate ?? batch.startDate,
         endDate: req.body.endDate ?? batch.endDate,
         isActive: req.body.isActive ?? batch.isActive
