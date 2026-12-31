@@ -1,5 +1,11 @@
 import User from "../models/User.js";
 import Branch from "../models/Branch.js";
+import Batch from "../models/Batch.js"; // Required for assignLecturer
+import Assignment from "../models/Assignment.js";
+import Recording from "../models/Recording.js";
+import MockInterview from "../models/MockInterview.js";
+import Attendance from "../models/Attendance.js";
+import Notification from "../models/Notification.js";
 import bcrypt from "bcryptjs";
 
 import {
@@ -13,6 +19,9 @@ import {
 // ==========================================
 
 export const getAdminDashboard = asyncHandler(async (req, res) => {
+    const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata"
+    }).format(new Date());
 
     const [
         totalStudents,
@@ -20,14 +29,27 @@ export const getAdminDashboard = asyncHandler(async (req, res) => {
         totalRegisterAdmins,
         totalBranches,
         activeStudents,
-        activeLecturers
+        activeLecturers,
+        totalAssignments,
+        totalRecordings,
+        totalMockInterviews,
+        todayAttendance,
+        unreadNotifications
     ] = await Promise.all([
         User.countDocuments({ role: "student" }),
         User.countDocuments({ role: "lecturer" }),
         User.countDocuments({ role: "register_admin" }),
         Branch.countDocuments(),
         User.countDocuments({ role: "student", status: "active" }),
-        User.countDocuments({ role: "lecturer", status: "active" })
+        User.countDocuments({ role: "lecturer", status: "active" }),
+        Assignment.countDocuments(),
+        Recording.countDocuments(),
+        MockInterview.countDocuments(),
+        Attendance.countDocuments({ attendanceDate: today }),
+        Notification.countDocuments({
+            recipient: req.user.id,
+            isRead: false
+        })
     ]);
 
     return sendSuccess(res, "Admin dashboard fetched successfully", {
@@ -36,18 +58,37 @@ export const getAdminDashboard = asyncHandler(async (req, res) => {
         totalRegisterAdmins,
         totalBranches,
         activeStudents,
-        activeLecturers
+        activeLecturers,
+        totalAssignments,
+        totalRecordings,
+        totalMockInterviews,
+        todayAttendance,
+        unreadNotifications
     });
 });
-
 
 // ==========================================
 // 2. GET ALL BRANCHES
 // ==========================================
 
 export const getAllBranches = asyncHandler(async (req, res) => {
+    const filter = {};
 
-    const branches = await Branch.find()
+    if (req.query.search) {
+        const term = String(req.query.search).trim();
+
+        filter.$or = [
+            { branchName: { $regex: term, $options: "i" } },
+            { branchCode: { $regex: term, $options: "i" } },
+            { city: { $regex: term, $options: "i" } }
+        ];
+    }
+
+    if (req.query.isActive !== undefined) {
+        filter.isActive = req.query.isActive === "true";
+    }
+
+    const branches = await Branch.find(filter)
         .sort({ createdAt: -1 });
 
     return sendSuccess(res, "Branches fetched successfully", {
@@ -56,14 +97,11 @@ export const getAllBranches = asyncHandler(async (req, res) => {
     });
 });
 
-
 // ==========================================
 // 3. CREATE BRANCH
 // ==========================================
 
-
 export const createBranch = asyncHandler(async (req, res) => {
-
     const {
         branchName,
         branchCode,
@@ -103,16 +141,24 @@ export const createBranch = asyncHandler(async (req, res) => {
     );
 });
 
-
-
 // ==========================================
 // 4. UPDATE BRANCH
 // ==========================================
 
 export const updateBranch = asyncHandler(async (req, res) => {
-
     const { branchId } = req.params;
-    const { name, code, address, description, status } = req.body;
+
+    const {
+        branchName,
+        branchCode,
+        name,
+        code,
+        address,
+        city,
+        state,
+        isActive,
+        status
+    } = req.body;
 
     const branch = await Branch.findById(branchId);
 
@@ -120,24 +166,26 @@ export const updateBranch = asyncHandler(async (req, res) => {
         throw AppError("Branch not found", 404);
     }
 
-    if (name !== undefined) {
-        branch.name = name.trim();
+    if (branchName !== undefined || name !== undefined) {
+        branch.branchName = String(branchName ?? name).trim();
     }
 
-    if (code !== undefined) {
-        branch.code = code.trim().toUpperCase();
+    if (branchCode !== undefined || code !== undefined) {
+        branch.branchCode = String(branchCode ?? code)
+            .trim()
+            .toUpperCase();
     }
 
-    if (address !== undefined) {
-        branch.address = address;
-    }
+    if (address !== undefined) branch.address = address;
+    if (city !== undefined) branch.city = city;
+    if (state !== undefined) branch.state = state;
 
-    if (description !== undefined) {
-        branch.description = description;
+    if (isActive !== undefined) {
+        branch.isActive = Boolean(isActive);
     }
 
     if (status !== undefined) {
-        branch.status = status;
+        branch.isActive = status === "active";
     }
 
     await branch.save();
@@ -147,13 +195,11 @@ export const updateBranch = asyncHandler(async (req, res) => {
     });
 });
 
-
 // ==========================================
 // 5. DELETE BRANCH
 // ==========================================
 
 export const deleteBranch = asyncHandler(async (req, res) => {
-
     const { branchId } = req.params;
 
     const branch = await Branch.findById(branchId);
@@ -162,35 +208,28 @@ export const deleteBranch = asyncHandler(async (req, res) => {
         throw AppError("Branch not found", 404);
     }
 
-    // Check whether users are assigned to this branch
-    const assignedUsers = await User.countDocuments({
-        branchIds: branchId
-    });
+    // Soft delete: deactivate branch
+    branch.isActive = false;
 
-    if (assignedUsers > 0) {
-        throw AppError(
-            "Cannot delete branch because users are assigned to it",
-            400
-        );
-    }
+    await branch.save();
 
-    await Branch.findByIdAndDelete(branchId);
-
-    return sendSuccess(res, "Branch deleted successfully");
+    return sendSuccess(
+        res,
+        "Branch deactivated successfully",
+        { branch }
+    );
 });
-
 
 // ==========================================
 // 6. GET ALL LECTURERS
 // ==========================================
 
 export const getAllLecturers = asyncHandler(async (req, res) => {
-
     const lecturers = await User.find({
         role: "lecturer"
     })
         .select("-passwordHash")
-        .populate("branchIds", "name code")
+        .populate("branchIds", "branchName branchCode")
         .sort({ createdAt: -1 });
 
     return sendSuccess(res, "Lecturers fetched successfully", {
@@ -199,13 +238,11 @@ export const getAllLecturers = asyncHandler(async (req, res) => {
     });
 });
 
-
 // ==========================================
 // 7. CREATE LECTURER
 // ==========================================
 
 export const createLecturer = asyncHandler(async (req, res) => {
-
     const {
         name,
         email,
@@ -237,13 +274,15 @@ export const createLecturer = asyncHandler(async (req, res) => {
         throw AppError("Email already registered", 409);
     }
 
-    // Validate branch IDs
     if (branchIds?.length) {
         const validBranches = await Branch.countDocuments({
             _id: { $in: branchIds }
         });
 
-        if (validBranches !== new Set(branchIds.map(String)).size) {
+        if (
+            validBranches !==
+            new Set(branchIds.map(String)).size
+        ) {
             throw AppError("One or more branches are invalid", 400);
         }
     }
@@ -277,13 +316,11 @@ export const createLecturer = asyncHandler(async (req, res) => {
     );
 });
 
-
 // ==========================================
 // 8. UPDATE LECTURER
 // ==========================================
 
 export const updateLecturer = asyncHandler(async (req, res) => {
-
     const { lecturerId } = req.params;
 
     const {
@@ -326,7 +363,10 @@ export const updateLecturer = asyncHandler(async (req, res) => {
             _id: { $in: branchIds }
         });
 
-        if (validBranches !== new Set(branchIds.map(String)).size) {
+        if (
+            validBranches !==
+            new Set(branchIds.map(String)).size
+        ) {
             throw AppError("One or more branches are invalid", 400);
         }
 
@@ -344,13 +384,11 @@ export const updateLecturer = asyncHandler(async (req, res) => {
     });
 });
 
-
 // ==========================================
 // 9. DELETE LECTURER
 // ==========================================
 
 export const deleteLecturer = asyncHandler(async (req, res) => {
-
     const { lecturerId } = req.params;
 
     const lecturer = await User.findOne({
@@ -362,26 +400,27 @@ export const deleteLecturer = asyncHandler(async (req, res) => {
         throw AppError("Lecturer not found", 404);
     }
 
-    // Deactivate instead of permanently deleting records
+    // Deactivate instead of permanently deleting
     lecturer.status = "inactive";
 
     await lecturer.save();
 
-    return sendSuccess(res, "Lecturer deactivated successfully");
+    return sendSuccess(
+        res,
+        "Lecturer deactivated successfully"
+    );
 });
-
 
 // ==========================================
 // 10. GET ALL REGISTER ADMINS
 // ==========================================
 
 export const getAllRegisterAdmins = asyncHandler(async (req, res) => {
-
     const registerAdmins = await User.find({
         role: "register_admin"
     })
         .select("-passwordHash")
-        .populate("branchIds", "name code")
+        .populate("branchIds", "branchName branchCode")
         .sort({ createdAt: -1 });
 
     return sendSuccess(
@@ -394,13 +433,11 @@ export const getAllRegisterAdmins = asyncHandler(async (req, res) => {
     );
 });
 
-
 // ==========================================
 // 11. CREATE REGISTER ADMIN
 // ==========================================
 
 export const createRegisterAdmin = asyncHandler(async (req, res) => {
-
     const {
         name,
         email,
@@ -437,7 +474,10 @@ export const createRegisterAdmin = asyncHandler(async (req, res) => {
             _id: { $in: branchIds }
         });
 
-        if (validBranches !== new Set(branchIds.map(String)).size) {
+        if (
+            validBranches !==
+            new Set(branchIds.map(String)).size
+        ) {
             throw AppError("One or more branches are invalid", 400);
         }
     }
@@ -471,13 +511,11 @@ export const createRegisterAdmin = asyncHandler(async (req, res) => {
     );
 });
 
-
 // ==========================================
 // 12. UPDATE REGISTER ADMIN
 // ==========================================
 
 export const updateRegisterAdmin = asyncHandler(async (req, res) => {
-
     const { adminId } = req.params;
 
     const {
@@ -520,7 +558,10 @@ export const updateRegisterAdmin = asyncHandler(async (req, res) => {
             _id: { $in: branchIds }
         });
 
-        if (validBranches !== new Set(branchIds.map(String)).size) {
+        if (
+            validBranches !==
+            new Set(branchIds.map(String)).size
+        ) {
             throw AppError("One or more branches are invalid", 400);
         }
 
@@ -540,13 +581,11 @@ export const updateRegisterAdmin = asyncHandler(async (req, res) => {
     );
 });
 
-
 // ==========================================
 // 13. DELETE REGISTER ADMIN
 // ==========================================
 
 export const deleteRegisterAdmin = asyncHandler(async (req, res) => {
-
     const { adminId } = req.params;
 
     const registerAdmin = await User.findOne({
@@ -569,18 +608,24 @@ export const deleteRegisterAdmin = asyncHandler(async (req, res) => {
     );
 });
 
+// ==========================================
+// 14. DASHBOARD ALIAS
+// ==========================================
 
-
-// Dashboard
 export const getDashboard = getAdminDashboard;
 
+// ==========================================
+// 15. ASSIGN LECTURER TO BATCH
+// ==========================================
 
-// Assign Lecturer to Batch
 export const assignLecturer = asyncHandler(async (req, res) => {
     const { lecturerId, batchId } = req.body;
 
     if (!lecturerId || !batchId) {
-        throw AppError("Lecturer ID and Batch ID are required", 400);
+        throw AppError(
+            "Lecturer ID and Batch ID are required",
+            400
+        );
     }
 
     const lecturer = await User.findOne({
@@ -614,8 +659,10 @@ export const assignLecturer = asyncHandler(async (req, res) => {
     );
 });
 
+// ==========================================
+// 16. ASSIGN REGISTER ADMIN TO BRANCH
+// ==========================================
 
-// Assign Register Admin to Branch
 export const assignRegisterAdmin = asyncHandler(async (req, res) => {
     const { registerAdminId, branchId } = req.body;
 
